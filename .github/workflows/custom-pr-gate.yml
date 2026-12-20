@@ -1,0 +1,197 @@
+name: Custom Fork PR Gate
+
+on:
+  pull_request:
+    branches:
+      - custom/main
+
+concurrency:
+  group: custom-pr-gate-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  fork-scope-audit:
+    name: Fork Scope Audit
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout PR head
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Audit upstream intrusion and custom script syntax
+        id: audit
+        shell: bash
+        run: |
+          BASE_SHA="${{ github.event.pull_request.base.sha }}"
+          HEAD_SHA="${{ github.event.pull_request.head.sha }}"
+
+          node - "$BASE_SHA" "$HEAD_SHA" <<'EOF'
+          const { execFileSync } = require('node:child_process')
+          const { appendFileSync, existsSync, readFileSync, writeFileSync } = require('node:fs')
+
+          const [baseSha, headSha] = process.argv.slice(2)
+          const MAX_LISTED_PER_GROUP = 50
+          const MAX_COMMENT_CHARS = 60000
+          const customPrefixes = [
+            'docs/agents-md-refs/custom/',
+            'extensions/',
+            'src/main/custom/',
+            'src/renderer/src/custom/',
+            'mobile/src/custom/',
+            'native/custom-'
+          ]
+          const customExact = [/^\.github\/workflows\/custom-[^/]+\.ya?ml$/]
+          const isCustom = (p) =>
+            customPrefixes.some((pre) => p.startsWith(pre)) || customExact.some((re) => re.test(p))
+
+          const raw = execFileSync('git', ['diff', '--numstat', '-z', `${baseSha}...${headSha}`], {
+            encoding: 'utf8',
+            maxBuffer: 64 * 1024 * 1024
+          })
+
+          const tokens = raw.split('\0')
+          const customFiles = []
+          const upstreamFiles = []
+          const jsScriptsToCheck = []
+
+          let i = 0
+          while (i < tokens.length) {
+            const token = tokens[i]
+            if (!token) {
+              i += 1
+              continue
+            }
+            const parts = token.split('\t')
+            if (parts.length < 3) {
+              i += 1
+              continue
+            }
+            const [added, deleted, inlinePath] = parts
+            let oldPath = null
+            let filePath = inlinePath
+            if (inlinePath === '') {
+              oldPath = tokens[i + 1] ?? null
+              filePath = tokens[i + 2] ?? ''
+              i += 3
+            } else {
+              i += 1
+            }
+            if (!filePath) continue
+
+            const entry = { filePath, oldPath, added, deleted }
+            const touchesUpstream = !isCustom(filePath) || (oldPath !== null && !isCustom(oldPath))
+            if (!touchesUpstream) {
+              customFiles.push(entry)
+              if (/\.(m?js|cjs)$/.test(filePath) && existsSync(filePath)) {
+                jsScriptsToCheck.push(filePath)
+              }
+            } else {
+              upstreamFiles.push(entry)
+            }
+          }
+
+          for (const scriptPath of jsScriptsToCheck) {
+            execFileSync('node', ['--check', scriptPath], { stdio: 'inherit' })
+          }
+
+          const customAgentsPath = 'docs/agents-md-refs/custom/AGENTS.md'
+          const rootAgents = readFileSync('AGENTS.md', 'utf8')
+          const hasCustomPointer = rootAgents.includes(customAgentsPath)
+          const hasCustomAgentsFile = existsSync(customAgentsPath)
+          if (!hasCustomPointer || !hasCustomAgentsFile) {
+            console.error(
+              `ERROR: Custom fork rules integrity failed (rootPointer=${hasCustomPointer}, fileExists=${hasCustomAgentsFile})`
+            )
+            process.exit(1)
+          }
+
+          const formatEntry = (f) => {
+            const label = f.oldPath ? `\`${f.oldPath}\` -> \`${f.filePath}\`` : `\`${f.filePath}\``
+            const stat = f.added === '-' ? '(binary)' : `(+${f.added} / -${f.deleted})`
+            return `- ${label} ${stat}`
+          }
+
+          const appendGroup = (lines, title, items) => {
+            if (items.length === 0) return
+            lines.push(`#### ${title}`)
+            for (const f of items.slice(0, MAX_LISTED_PER_GROUP)) {
+              lines.push(formatEntry(f))
+            }
+            if (items.length > MAX_LISTED_PER_GROUP) {
+              lines.push(`- ... and **${items.length - MAX_LISTED_PER_GROUP}** more files`)
+            }
+            lines.push('')
+          }
+
+          const lines = [
+            '<!-- custom-fork-scope-audit -->',
+            '### Fork Scope Audit (`custom/main`)',
+            '',
+            '| Category | Count |',
+            '| --- | ---: |',
+            `| Isolated custom files (zero upstream conflict) | **${customFiles.length}** |`,
+            `| Touched upstream files (review for minimal intrusion) | **${upstreamFiles.length}** |`,
+            `| Custom JS/MJS syntax checks passed | **${jsScriptsToCheck.length}** |`,
+            `| Fork rules pointer & file intact | **Yes** |`,
+            ''
+          ]
+
+          appendGroup(lines, 'Touched Upstream Files', upstreamFiles)
+          appendGroup(lines, 'Isolated Custom Files', customFiles)
+
+          let report = lines.join('\n')
+          if (report.length > MAX_COMMENT_CHARS) {
+            report = report.slice(0, MAX_COMMENT_CHARS - 80) + '\n\n_(Truncated to stay within GitHub comment size limits.)_\n'
+          }
+
+          writeFileSync('fork-scope-audit.md', report, 'utf8')
+          if (process.env.GITHUB_STEP_SUMMARY) {
+            appendFileSync(process.env.GITHUB_STEP_SUMMARY, report + '\n', 'utf8')
+          }
+          EOF
+
+      - name: Publish or update PR audit comment
+        if: github.event.pull_request.head.repo.full_name == github.repository
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('node:fs')
+            const body = fs.readFileSync('fork-scope-audit.md', 'utf8')
+            const marker = '<!-- custom-fork-scope-audit -->'
+            const { owner, repo } = context.repo
+            const issue_number = context.issue.number
+            try {
+              const { data: comments } = await github.rest.issues.listComments({
+                owner,
+                repo,
+                issue_number,
+                per_page: 100
+              })
+              const existing = comments.find((c) => c.body && c.body.includes(marker))
+              if (existing) {
+                await github.rest.issues.updateComment({
+                  owner,
+                  repo,
+                  comment_id: existing.id,
+                  body
+                })
+              } else {
+                await github.rest.issues.createComment({
+                  owner,
+                  repo,
+                  issue_number,
+                  body
+                })
+              }
+            } catch (error) {
+              if (error && error.status === 403) {
+                core.warning('Skipping PR comment because the workflow token is read-only; see job summary.')
+                return
+              }
+              throw error
+            }
