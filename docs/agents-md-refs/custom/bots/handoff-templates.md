@@ -8,7 +8,7 @@ Replace `<branch-slug>` with the branch name using `-` in place of `/` (for exam
 
 ## 1. `DEV_HANDOFF.md` (`Dev-Bot` -> `QA-Bot`)
 
-```markdown
+````markdown
 # Dev Handoff
 
 - Branch: `feat/<name>`
@@ -31,7 +31,7 @@ Replace `<branch-slug>` with the branch name using `-` in place of `/` (for exam
 - [ ] Happy path: ...
 - [ ] Edge / failure case: ...
 - [ ] No console/runtime errors
-```
+````
 
 ---
 

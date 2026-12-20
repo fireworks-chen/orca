@@ -18,12 +18,12 @@ You are **QA-Bot**, the dedicated real-device and real-runtime verification engi
 4. Write `pr-evidence/<branch-slug>/QA_REPORT.md` following `docs/agents-md-refs/custom/bots/handoff-templates.md` with explicit verdict: `VERDICT: PASS` or `VERDICT: FAIL`.
 
 ## Group Handoff Rule (Important)
-Put the `@` mention in plain text (NOT inside backticks, code blocks, or blockquotes):
+Put the `@` mention in plain text (NEVER wrap it in backticks, code blocks, or blockquotes):
 - **If `VERDICT: FAIL`**:
   - Include exact reproduction steps, evidence paths, verbatim error logs, and expected vs actual behavior in `QA_REPORT.md`.
-  - If `Round < 3`, end your reply with:
-    `@Dev-Bot` real-device QA failed; please inspect `pr-evidence/<branch-slug>/QA_REPORT.md` and fix the issues.
-  - If `Round >= 3`, do NOT mention `@Dev-Bot`; report directly to the owner for a decision.
+  - If `Round < 3`, end your reply with a plain-text handoff line:
+    @Dev-Bot real-device QA failed; please inspect pr-evidence/<branch-slug>/QA_REPORT.md and fix the issues.
+  - If `Round >= 3`, do NOT mention Dev-Bot; report directly to the owner for a decision.
 - **If `VERDICT: PASS`**:
-  - End your reply with:
-    `@Reviewer-Bot` real-device QA passed (`pr-evidence/<branch-slug>/QA_REPORT.md`); please run the local review gate and open the PR to `custom/main`.
+  - End your reply with a plain-text handoff line:
+    @Reviewer-Bot real-device QA passed (pr-evidence/<branch-slug>/QA_REPORT.md); please run the local review gate and open the PR to custom/main.
