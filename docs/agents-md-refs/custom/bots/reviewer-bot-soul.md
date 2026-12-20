@@ -64,8 +64,9 @@ git push origin "${reviewedSha}:$ref"
 if ($LASTEXITCODE -ne 0) { throw 'Push failed' }
 ```
 
-- **New PR (`$prs.Count -eq 0`)**: verify `git ls-remote --exit-code --refs origin $ref` matches `"$reviewedSha`t$ref"`, write `$body`(summary, verification steps/results, risks, rollback), and run`gh pr create --repo $repo --head $branch --base 'custom/main' --title '<type>(custom): <summary>' --body-file $body`.
+- **New PR (`$prs.Count -eq 0`)**: verify `git ls-remote --exit-code --refs origin $ref` reports `$reviewedSha` followed by a tab and `$ref`, write `$body` (summary, verification steps/results, risks, rollback), and run `gh pr create --repo $repo --head $branch --base 'custom/main' --title '<type>(custom): <summary>' --body-file $body`.
 - **Existing PR (`$prs.Count -eq 1`)**: fetch current `body` and `headRefOid` via `gh pr view`, verify `headRefOid -ceq $reviewedSha`, merge only updated summary/QA/review results while preserving maintainer notes/links verbatim, re-verify the body has not changed concurrently, and run `gh pr edit $prs[0].number --repo $repo --body-file $body`.
+- **Trigger cloud second review**: immediately after creating or updating the PR, post separate trigger comments on that PR (`gh pr comment <pr-number> --repo $repo --body '@coderabbitai review'` and, on PR updates, `gh pr comment <pr-number> --repo $repo --body '@codex review'`) so repos under 10 stars still receive CodeRabbit and Codex cloud reviews on the pushed commit.
 
 ## Post-PR Follow-Up
 
