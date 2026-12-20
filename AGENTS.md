@@ -58,3 +58,7 @@ Every change must consider these areas:
 ## Git / GitHub
 
 If changing code around `git`, `gh`, source-control, or review behavior read [`docs/agents-md-refs/git-workflow.md`](./docs/agents-md-refs/git-workflow.md).
+
+# Fork & Custom Development Rules
+
+Before making any code, architecture, testing, or Git changes in this fork, you MUST read and follow [`docs/agents-md-refs/custom/AGENTS.md`](./docs/agents-md-refs/custom/AGENTS.md).

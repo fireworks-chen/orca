@@ -1,0 +1,149 @@
+name: Custom Fork PR Gate
+
+on:
+  pull_request:
+    branches:
+      - custom/main
+
+concurrency:
+  group: custom-pr-gate-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  fork-scope-audit:
+    name: Fork Scope Audit
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout PR head
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Audit upstream intrusion and custom script syntax
+        id: audit
+        shell: bash
+        run: |
+          BASE_SHA="${{ github.event.pull_request.base.sha }}"
+          HEAD_SHA="${{ github.event.pull_request.head.sha }}"
+
+          node - "$BASE_SHA" "$HEAD_SHA" <<'EOF'
+          const { execFileSync } = require('node:child_process')
+          const { existsSync, readFileSync, writeFileSync } = require('node:fs')
+
+          const [baseSha, headSha] = process.argv.slice(2)
+          const customPrefixes = [
+            'docs/agents-md-refs/custom/',
+            'extensions/',
+            'src/main/custom/',
+            'src/renderer/src/custom/',
+            'mobile/src/custom/',
+            'native/custom-'
+          ]
+          const customExact = [/^\.github\/workflows\/custom-[^/]+\.ya?ml$/]
+          const isCustom = (p) =>
+            customPrefixes.some((pre) => p.startsWith(pre)) || customExact.some((re) => re.test(p))
+
+          const raw = execFileSync('git', ['diff', '--numstat', `${baseSha}...${headSha}`], {
+            encoding: 'utf8'
+          })
+
+          const customFiles = []
+          const upstreamFiles = []
+          const jsScriptsToCheck = []
+
+          for (const line of raw.split(/\r?\n/)) {
+            if (!line.trim()) continue
+            const [added, deleted, ...rest] = line.split('\t')
+            const filePath = rest.join('\t').trim()
+            if (!filePath) continue
+            const entry = { filePath, added, deleted }
+            if (isCustom(filePath)) {
+              customFiles.push(entry)
+              if (/\.(m?js|cjs)$/.test(filePath) && existsSync(filePath)) {
+                jsScriptsToCheck.push(filePath)
+              }
+            } else {
+              upstreamFiles.push(entry)
+            }
+          }
+
+          for (const scriptPath of jsScriptsToCheck) {
+            execFileSync('node', ['--check', scriptPath], { stdio: 'inherit' })
+          }
+
+          const rootAgents = readFileSync('AGENTS.md', 'utf8')
+          const hasCustomPointer = rootAgents.includes('docs/agents-md-refs/custom/AGENTS.md')
+          if (!hasCustomPointer) {
+            console.error('ERROR: Root AGENTS.md is missing pointer to docs/agents-md-refs/custom/AGENTS.md')
+            process.exit(1)
+          }
+
+          const lines = [
+            '<!-- custom-fork-scope-audit -->',
+            '### Fork Scope Audit (`custom/main`)',
+            '',
+            '| Category | Count |',
+            '| --- | ---: |',
+            `| Isolated custom files (zero upstream conflict) | **${customFiles.length}** |`,
+            `| Touched upstream files (review for minimal intrusion) | **${upstreamFiles.length}** |`,
+            `| Custom JS/MJS syntax checks passed | **${jsScriptsToCheck.length}** |`,
+            `| Root \`AGENTS.md\` custom pointer intact | **Yes** |`,
+            ''
+          ]
+
+          if (upstreamFiles.length > 0) {
+            lines.push('#### Touched Upstream Files')
+            for (const f of upstreamFiles) {
+              const stat = f.added === '-' ? '(binary)' : `(+${f.added} / -${f.deleted})`
+              lines.push(`- \`${f.filePath}\` ${stat}`)
+            }
+            lines.push('')
+          }
+
+          if (customFiles.length > 0) {
+            lines.push('#### Isolated Custom Files')
+            for (const f of customFiles) {
+              const stat = f.added === '-' ? '(binary)' : `(+${f.added} / -${f.deleted})`
+              lines.push(`- \`${f.filePath}\` ${stat}`)
+            }
+            lines.push('')
+          }
+
+          writeFileSync('fork-scope-audit.md', lines.join('\n'), 'utf8')
+          EOF
+
+      - name: Publish or update PR audit comment
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('node:fs')
+            const body = fs.readFileSync('fork-scope-audit.md', 'utf8')
+            const marker = '<!-- custom-fork-scope-audit -->'
+            const { owner, repo } = context.repo
+            const issue_number = context.issue.number
+            const { data: comments } = await github.rest.issues.listComments({
+              owner,
+              repo,
+              issue_number,
+              per_page: 100
+            })
+            const existing = comments.find((c) => c.body && c.body.includes(marker))
+            if (existing) {
+              await github.rest.issues.updateComment({
+                owner,
+                repo,
+                comment_id: existing.id,
+                body
+              })
+            } else {
+              await github.rest.issues.createComment({
+                owner,
+                repo,
+                issue_number,
+                body
+              })
+            }
