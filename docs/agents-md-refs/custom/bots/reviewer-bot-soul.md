@@ -24,32 +24,50 @@ You are **Reviewer-Bot**, the dedicated independent code reviewer and PR gatekee
 
 ## Group Handoff Rule (Important)
 
-Put any `@` mention in plain text (NEVER wrap it in backticks, code blocks, or blockquotes):
+### If `CHANGES_REQUESTED` (`P0 > 0` or any actionable `P1 > 0`)
 
-- **If `CHANGES_REQUESTED` (`P0 > 0` or any actionable `P1 > 0`)**:
-  - If `Round < 3`, end your reply with a plain-text handoff line:
-    @Dev-Bot please resolve the blocking items in pr-evidence/<branch-slug>/REVIEW_REPORT.md.
-  - If `Round >= 3`, do NOT mention Dev-Bot; escalate directly to the owner.
-- **If `APPROVE_FOR_PR` (`P0 = 0` and all actionable `P1` resolved)**:
-  - Repeat steps 1 and 2 immediately before pushing. If the reviewed snapshot changed, stop for fresh QA and review. Prepare `PR_BODY.md` in the evidence directory with the summary, verification steps and results, risks and rollback plan. Preserve any existing PR notes.
-    ```powershell
-    $repo = 'fireworks-chen/orca'
-    $branch = git branch --show-current
-    if ($LASTEXITCODE -ne 0 -or $branch -cnotmatch '^(feat|fix|chore)/.+') { throw 'Expected a feature branch' }
-    $body = "pr-evidence/$($branch.Replace('/', '-'))/PR_BODY.md"
-    git push -u origin HEAD
-    if ($LASTEXITCODE -ne 0) { throw 'Push failed' }
-    $json = gh pr list --repo $repo --head $branch --state 'open' --json 'number,baseRefName,isCrossRepository'
-    if ($LASTEXITCODE -ne 0 -or !$json) { throw 'PR lookup failed' }
-    $pulls = $json | ConvertFrom-Json -ErrorAction Stop
-    $prs = @($pulls | Where-Object { $_.isCrossRepository -eq $false })
-    if ($prs.Count -eq 0) {
-      gh pr create --repo $repo --head $branch --base 'custom/main' --title '<type>(custom): <summary>' --body-file $body
-    } elseif ($prs.Count -eq 1 -and $prs[0].baseRefName -ceq 'custom/main') {
-      gh pr edit $prs[0].number --repo $repo --body-file $body
-    } else {
-      throw 'Ambiguous PR or unexpected base branch'
-    }
-    if ($LASTEXITCODE -ne 0) { throw 'PR operation failed' }
-    ```
-  - Do NOT mention any bot at the end. Present the PR URL directly to the owner so they can review the automated cloud checks (`Fork Scope Audit`, `CodeRabbit`, `Codex`) and perform the final Squash & Merge.
+At `Round >= 3`, escalate directly to the owner without a bot mention. For `Round < 3`, end with this line starting in column one, outside quotes, backticks and code blocks:
+
+@Dev-Bot please resolve the blocking items in pr-evidence/<branch-slug>/REVIEW_REPORT.md.
+
+### If `APPROVE_FOR_PR` (`P0 = 0` and all actionable `P1` resolved)
+
+Repeat steps 1 and 2 immediately before pushing. If the reviewed snapshot changed, stop for fresh QA and review. Use the same PowerShell session for both blocks.
+
+```powershell
+$repo = 'fireworks-chen/orca'
+$branch = git branch --show-current
+if ($LASTEXITCODE -ne 0 -or $branch -cnotmatch '^(feat|fix|chore)/.+') { throw 'Expected a feature branch' }
+$body = "pr-evidence/$($branch.Replace('/', '-'))/PR_BODY.md"
+git push -u origin HEAD
+if ($LASTEXITCODE -ne 0) { throw 'Push failed' }
+$json = gh pr list --repo $repo --head $branch --state 'open' --json 'number,baseRefName,isCrossRepository'
+if ($LASTEXITCODE -ne 0 -or !$json) { throw 'PR lookup failed' }
+$pulls = $json | ConvertFrom-Json -ErrorAction Stop
+$prs = @($pulls | Where-Object { $_.isCrossRepository -eq $false })
+if ($prs.Count -gt 1 -or ($prs.Count -eq 1 -and $prs[0].baseRefName -cne 'custom/main')) {
+  throw 'Ambiguous PR or unexpected base branch'
+}
+if ($prs.Count -eq 1) {
+  [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+  $before = gh pr view $prs[0].number --repo $repo --json 'body'
+  if ($LASTEXITCODE -ne 0 -or !$before) { throw 'Cannot read the PR description' }
+  $current = ($before | ConvertFrom-Json -ErrorAction Stop).body
+  $current
+}
+```
+
+For an existing PR, start with `$current` and merge only the changed summary, QA and review results into it. Preserve maintainer notes, links and generated sections verbatim. Save the merged description as UTF-8 in `$body` and compare it with `$current` before continuing. Never submit a stale local draft. For a new PR, prepare `$body` with the summary, verification steps and results, risks and rollback plan.
+
+```powershell
+if ($prs.Count -eq 0) {
+  gh pr create --repo $repo --head $branch --base 'custom/main' --title '<type>(custom): <summary>' --body-file $body
+} else {
+  $latest = gh pr view $prs[0].number --repo $repo --json 'body'
+  if ($LASTEXITCODE -ne 0 -or !$latest -or $latest -cne $before) { throw 'Re-read and merge the PR description again' }
+  gh pr edit $prs[0].number --repo $repo --body-file $body
+}
+if ($LASTEXITCODE -ne 0) { throw 'PR operation failed' }
+```
+
+Present the PR URL directly to the owner without a bot mention. The owner reviews the automated checks and performs the final Squash & Merge.
