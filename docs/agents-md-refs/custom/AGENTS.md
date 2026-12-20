@@ -6,7 +6,7 @@ This repository is a personal fork of `stablyai/orca` that stays regularly synce
 
 - **Protected branches**: NEVER commit, merge, or push directly to `main` or `custom/main`.
   - `main` mirrors `upstream/main` only.
-  - `custom/main` is the stable fork trunk updated **only via GitHub Pull Request (Squash & Merge)**.
+  - `custom/main` is the stable fork trunk updated **only via GitHub Pull Request**.
 - **Feature isolation**: Always create a dedicated branch (`feat/<topic>`, `fix/<topic>`, `chore/<topic>`) — preferably in an isolated Git Worktree — branched from `custom/main`.
 - **Checkpoints**: Commit small `wip: <milestone>` checkpoints during implementation so any bad turn can be reverted immediately with `git reset --hard HEAD`.
 - **No bypassing gates**: Never pass `--no-verify` or push directly to `upstream` (`upstream` push URL is locked to `no_push`).
@@ -40,28 +40,28 @@ Every non-trivial change follows **Builder -> Real-Device QA -> Local Heterogene
   4. Expected vs actual behavior
 
 ### Stage 3: Local Reviewer AI (Static Scan + Heterogeneous Model Review)
-- Run the local review pipeline before opening a PR:
+- Ensure all changes are committed (or pass `--uncommitted` during iteration), then run:
   ```powershell
   node docs/agents-md-refs/custom/scripts/local-review.mjs --base custom/main
   ```
 - This runs:
-  1. **Fork Scope Audit**: lists every touched upstream file vs isolated custom file (`git diff --stat`).
+  1. **Fork Scope Audit**: lists every touched upstream file vs isolated custom file using NUL-delimited Git diff output.
   2. **Deterministic Static Scan**: runs `semgrep` (when installed) over changed files.
-  3. **Heterogeneous AI Review**: runs local `codex review --base custom/main` (using the local Codex subscription) with independent context.
-- **Severity Gate**: Classify findings into `P0` (blocker: bug, crash, security, data loss, unnecessary upstream intrusion), `P1` (should consider), `P2` (nit). **PR creation requires `P0 = 0`.**
+  3. **Heterogeneous AI Review**: runs local `codex review --base custom/main` (using the local Codex subscription) with independent context. Fails if `codex` is unavailable unless `--skip-codex` is explicitly passed.
+- **Severity Gate**: Classify findings into `P0` (blocker: bug, crash, security, data loss, unnecessary upstream intrusion), `P1` (should fix), `P2` (nice to have). **PR creation requires `P0 = 0` and all actionable `P1` issues resolved.**
 
-### Stage 4: Pull Request + CodeRabbit Second Review + Squash Merge
+### Stage 4: Pull Request + CodeRabbit Second Review + Protected Merge
 - Push the feature branch to `origin` and open a PR targeting `custom/main`:
   ```powershell
   git push -u origin HEAD
   gh pr create --base custom/main --fill
   ```
-- Wait for `.github/workflows/custom-pr-gate.yml` (Fork Scope Audit + changed-file checks) and **CodeRabbit** secondary review.
+- Wait for `.github/workflows/custom-pr-gate.yml` (Fork Scope Audit + custom checks) and **CodeRabbit** secondary review.
 - If CI or CodeRabbit raises valid issues, fix them on the same branch and push; the human owner performs the final **Squash & Merge** on GitHub.
 
-## 4. Upstream Sync Workflow (Safe Isolation)
+## 4. Upstream Sync Workflow (PR-Only & Ancestry-Preserving)
 
-Never rebase `custom/main` in place. Sync upstream on a throwaway branch first:
+Because `custom/main` is protected (PR-only), sync upstream via a merge branch descended from `custom/main` so ancestry is preserved and the sync goes through the same PR gate:
 
 ```powershell
 git fetch upstream main
@@ -69,7 +69,10 @@ git checkout main
 git merge --ff-only upstream/main
 
 git checkout -b sync/upstream-YYYYMMDD custom/main
-git rebase upstream/main
-# Resolve any conflicts (rerere is enabled), run local verification + local-review.mjs
-# Push sync branch and open PR or fast-forward custom/main after owner approval
+git merge upstream/main
+# Resolve any conflicts (rerere is enabled), verify locally, then open a PR to custom/main:
+git push -u origin sync/upstream-YYYYMMDD
+gh pr create --base custom/main --title "chore(sync): merge upstream/main (YYYY-MM-DD)" --body "Periodic upstream sync."
 ```
+
+> Note: For periodic upstream sync PRs, merge with a standard **Merge commit** (or allow merge commits for sync PRs) if you want Git to retain exact `upstream/main` merge ancestry; use **Squash & Merge** for all feature PRs.
