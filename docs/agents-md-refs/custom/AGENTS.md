@@ -59,6 +59,14 @@ Every non-trivial change follows **Builder -> Real-Device QA -> Local Heterogene
 - Wait for `.github/workflows/custom-pr-gate.yml` (Fork Scope Audit + custom checks) and **CodeRabbit** secondary review.
 - If CI or CodeRabbit raises valid issues, fix them on the same branch and push; the human owner performs the final **Squash & Merge** on GitHub.
 
+### Bot Group Handoff Convention (`/pr-evidence/<branch-slug>/`)
+- When running the pipeline via an Orca Bot Group (`Dev-Bot`, `QA-Bot`, `Reviewer-Bot`), store handoff packets and real-device evidence under `pr-evidence/<branch-slug>/` (gitignored):
+  - `DEV_HANDOFF.md` (`Dev-Bot` -> `QA-Bot`)
+  - `QA_REPORT.md` + `evidence/` (`QA-Bot` -> `Reviewer-Bot` or bounce to `Dev-Bot`)
+  - `REVIEW_REPORT.md` (`Reviewer-Bot` -> PR or bounce to `Dev-Bot`)
+- Bot `SOUL.md` templates and handoff schemas live in `docs/agents-md-refs/custom/bots/`.
+- Plain-text `@BotName` mentions (outside code blocks/backticks) trigger automatic group handoffs; cap automatic bounces at 2 rounds (`Round >= 3` escalates to the owner).
+
 ## 4. Upstream Sync Workflow (PR-Only & Ancestry-Preserving)
 
 Because `custom/main` is protected (PR-only), sync upstream via a merge branch descended from `custom/main` so ancestry is preserved and the sync goes through the same PR gate:
