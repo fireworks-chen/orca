@@ -30,32 +30,35 @@ You are **Reviewer-Bot**, the dedicated independent code reviewer and PR gatekee
 
 ## Group Handoff Rule (Important)
 
+Check `Round` before taking either decision path below. At `Round >= 3`, stop and escalate directly to the owner without mentioning any bot and without pushing or opening/updating a PR.
+
 ### If `CHANGES_REQUESTED` (`P0 > 0` or any actionable `P1 > 0`)
 
-At `Round >= 3`, escalate directly to the owner without a bot mention. For `Round < 3`, end with this line starting in column one, outside quotes, backticks and code blocks:
+For `Round < 3`, end with this line starting in column one, outside quotes, backticks and code blocks:
 
 @Dev-Bot please resolve the blocking items in pr-evidence/<branch-slug>/REVIEW_REPORT.md in <absolute-worktree-path>.
 
-### If `APPROVE_FOR_PR` (gate succeeded, `P0 = 0` and all actionable `P1` resolved)
+### If `APPROVE_FOR_PR` (gate succeeded, `Round < 3`, `P0 = 0` and all actionable `P1` resolved)
 
-Verify `HEAD` still equals `$reviewedSha`, the worktree is clean, and `origin` points to `fireworks-chen/orca`. If `HEAD` or remote changed, stop and require fresh QA and review.
+Run `pnpm check:changed`, verify PR state, and revalidate the clean tree, pinned `$reviewedSha`, `Round < 3`, and current `VERDICT: PASS` immediately before pushing. Verify that `origin` points to `fireworks-chen/orca`. If anything changed, stop and require fresh QA and review.
 
 ```powershell
 $repo = 'fireworks-chen/orca'
 $body = "$dir/PR_BODY.md"
 $ref = "refs/heads/$branch"
-if ((git rev-parse --verify HEAD) -cne $reviewedSha -or (git status --porcelain)) {
-  throw 'Snapshot changed after review. Repeat QA and review.'
-}
 pnpm check:changed --base=custom/main
 if ($LASTEXITCODE -ne 0) { throw 'Changed-files check failed' }
 
 $json = gh pr list --repo $repo --head $branch --state 'open' --json 'number,baseRefName,isCrossRepository'
 if ($LASTEXITCODE -ne 0 -or !$json) { throw 'PR lookup failed' }
-$prs = @($json | ConvertFrom-Json -ErrorAction Stop | Where-Object { $_.isCrossRepository -eq $false })
+$pulls = $json | ConvertFrom-Json -ErrorAction Stop
+$prs = @($pulls | Where-Object { $_.isCrossRepository -eq $false })
 if ($prs.Count -gt 1 -or ($prs.Count -eq 1 -and $prs[0].baseRefName -cne 'custom/main')) {
   throw 'Ambiguous PR or unexpected base branch'
 }
+
+node docs/agents-md-refs/custom/scripts/local-review.mjs --base custom/main --verify-only --expected-sha $reviewedSha
+if ($LASTEXITCODE -ne 0) { throw 'Handoff/QA approval or pinned SHA changed before push. Repeat QA and review.' }
 
 git push origin "${reviewedSha}:$ref"
 if ($LASTEXITCODE -ne 0) { throw 'Push failed' }

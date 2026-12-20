@@ -16,6 +16,7 @@ const CUSTOM_EXACT_PATTERNS = [/^\.github\/workflows\/custom-[^/]+\.ya?ml$/]
 const FEATURE_BRANCH_RE = /^(feat|fix|chore)\/.+/
 const FULL_SHA_RE = /^[0-9a-f]{40}$/
 const ROUND_RE = /^[1-9]\d*$/
+const MAX_AUTO_ROUND = 2
 
 function parseArgs(argv) {
   const opts = {
@@ -25,6 +26,8 @@ function parseArgs(argv) {
     skipSemgrep: false,
     allowDirty: false,
     verifyHandoff: false,
+    verifyOnly: false,
+    expectedSha: '',
     handoffDir: null,
     out: null
   }
@@ -50,6 +53,13 @@ function parseArgs(argv) {
       opts.allowDirty = true
     } else if (arg === '--verify-handoff') {
       opts.verifyHandoff = true
+    } else if (arg === '--verify-only') {
+      opts.verifyOnly = true
+      opts.verifyHandoff = true
+    } else if (arg === '--expected-sha') {
+      opts.expectedSha = requireValue(arg, i)
+      opts.verifyHandoff = true
+      i += 1
     } else if (arg === '--handoff-dir') {
       opts.handoffDir = requireValue(arg, i)
       opts.verifyHandoff = true
@@ -67,6 +77,8 @@ function parseArgs(argv) {
           '  --uncommitted         Inspect uncommitted changes instead of branch diff',
           '  --allow-dirty         Allow branch diff review even with uncommitted edits',
           '  --verify-handoff      Verify DEV_HANDOFF.md and QA_REPORT.md top metadata against HEAD',
+          '  --verify-only         Run clean-tree and handoff verification only, then exit',
+          '  --expected-sha <sha>  Require HEAD and handoff packets to match exact full SHA',
           '  --handoff-dir <dir>   Override handoff directory (implies --verify-handoff)',
           '  --skip-semgrep        Skip Semgrep static security scan',
           '  --skip-codex          Skip required local Codex CLI review',
@@ -81,6 +93,11 @@ function parseArgs(argv) {
   if (opts.verifyHandoff && (opts.uncommitted || opts.allowDirty)) {
     throw new Error(
       '--verify-handoff requires a clean committed HEAD (cannot combine with --uncommitted or --allow-dirty).'
+    )
+  }
+  if (opts.expectedSha && !FULL_SHA_RE.test(opts.expectedSha)) {
+    throw new Error(
+      `--expected-sha must be a 40-character lowercase hex SHA (got "${opts.expectedSha}").`
     )
   }
   return opts
@@ -362,20 +379,38 @@ function unwrapCodeSpan(raw) {
 function parseTopMetadata(content, fileLabel) {
   const lines = content.replace(/^\uFEFF/, '').split(/\r?\n/)
   const fields = new Map()
+  let sawTitle = false
+  let inList = false
+
   for (const line of lines) {
     const trimmed = line.trim()
-    if (/^##\s/.test(trimmed) || /^---+$/.test(trimmed) || /^(```|~~~)/.test(trimmed)) {
+    if (!inList) {
+      if (trimmed === '') {
+        continue
+      }
+      if (!sawTitle && /^#\s+\S/.test(trimmed)) {
+        sawTitle = true
+        continue
+      }
+      if (!/^[ \t]*[-*+][ \t]+/.test(line)) {
+        break
+      }
+      inList = true
+    } else if (!/^[ \t]*[-*+][ \t]+/.test(line)) {
+      // Stop immediately at the end of the initial metadata list block.
       break
     }
-    const match = line.match(/^- ([A-Za-z][A-Za-z0-9 _-]*):\s*(.+?)\s*$/)
+
+    const match = line.match(/^[ \t]*[-*+][ \t]+([^:]+?)[ \t]*:[ \t]*(.*?)[ \t]*$/)
     if (!match) {
-      continue
+      throw new Error(`${fileLabel}: malformed metadata item "${trimmed}"`)
     }
-    const [, key, value] = match
-    if (fields.has(key)) {
-      throw new Error(`${fileLabel}: duplicate header field "${key}"`)
+    const normalizedKey = match[1].trim().replace(/\s+/g, ' ').toLowerCase()
+    const value = match[2]
+    if (fields.has(normalizedKey)) {
+      throw new Error(`${fileLabel}: duplicate header field "${match[1].trim()}"`)
     }
-    fields.set(key, value)
+    fields.set(normalizedKey, value)
   }
   return fields
 }
@@ -396,6 +431,9 @@ function verifyHandoffPackets(opts) {
   if (shaRes.status !== 0 || !FULL_SHA_RE.test(headSha)) {
     throw new Error(`Failed to resolve full HEAD SHA (got "${headSha}").`)
   }
+  if (opts.expectedSha && headSha !== opts.expectedSha) {
+    throw new Error(`HEAD SHA mismatch: expected "${opts.expectedSha}", got "${headSha}".`)
+  }
 
   const dirRel = opts.handoffDir || `pr-evidence/${branch.replace(/\//g, '-')}`
   const dirAbs = resolve(dirRel)
@@ -412,14 +450,14 @@ function verifyHandoffPackets(opts) {
   const devMeta = parseTopMetadata(readFileSync(devPath, 'utf8'), 'DEV_HANDOFF.md')
   const qaMeta = parseTopMetadata(readFileSync(qaPath, 'utf8'), 'QA_REPORT.md')
 
-  const devBranch = unwrapCodeSpan(devMeta.get('Branch') || '')
-  const devCommit = unwrapCodeSpan(devMeta.get('Commit') || '')
-  const devRound = (devMeta.get('Round') || '').trim()
+  const devBranch = unwrapCodeSpan(devMeta.get('branch') || '')
+  const devCommit = unwrapCodeSpan(devMeta.get('commit') || '')
+  const devRound = (devMeta.get('round') || '').trim()
 
-  const qaBranch = unwrapCodeSpan(qaMeta.get('Branch') || '')
-  const qaCommit = unwrapCodeSpan(qaMeta.get('Commit') || '')
-  const qaRound = (qaMeta.get('Round') || '').trim()
-  const qaVerdict = (qaMeta.get('VERDICT') || '').trim()
+  const qaBranch = unwrapCodeSpan(qaMeta.get('branch') || '')
+  const qaCommit = unwrapCodeSpan(qaMeta.get('commit') || '')
+  const qaRound = (qaMeta.get('round') || '').trim()
+  const qaVerdict = (qaMeta.get('verdict') || '').trim()
 
   if (devBranch !== branch) {
     throw new Error(
@@ -451,6 +489,11 @@ function verifyHandoffPackets(opts) {
       `Round mismatch between DEV_HANDOFF.md (${devRound}) and QA_REPORT.md (${qaRound || '(missing)'})`
     )
   }
+  if (Number(devRound) > MAX_AUTO_ROUND) {
+    throw new Error(
+      `Round ${devRound} reached the escalation limit (>= ${MAX_AUTO_ROUND + 1}). Escalate directly to the owner without automated review or publication.`
+    )
+  }
   if (qaVerdict !== 'PASS') {
     throw new Error(
       `QA_REPORT.md top metadata VERDICT must be exactly "PASS" (got "${qaVerdict || '(missing)'}")`
@@ -474,6 +517,10 @@ function main() {
   const opts = parseArgs(process.argv.slice(2))
   ensureCleanTreeForBranchReview(opts)
   const handoffSection = verifyHandoffPackets(opts)
+  if (opts.verifyOnly) {
+    console.log(handoffSection)
+    return
+  }
   const files = collectDiffFiles(opts)
   const scope = formatScopeSection(files, opts)
   const semgrep = runSemgrep(files, opts)
