@@ -24,10 +24,12 @@ To keep upstream syncs painless:
 Every non-trivial change follows **Builder -> Real-Device QA -> Local Heterogeneous Review -> PR + CodeRabbit**:
 
 ### Stage 1: Builder AI (Implement + Fast Pre-check)
+
 - Work in a dedicated `feat/*` branch or Worktree.
 - Run targeted checks (`oxlint`, `oxfmt`, incremental typecheck) so the build launches cleanly before handing off to QA.
 
 ### Stage 2: QA AI (Mandatory Real-Device / Real-Runtime Verification)
+
 - **Mock-only unit tests are NOT sufficient for user-facing or runtime features.** Prove the change against the real runtime/device:
   - **Web / Electron UI**: `Playwright` (CDP against real renderer / hidden background app with `ORCA_BACKGROUND_LAUNCH=1`).
   - **Windows native windows / games / desktop apps**: `Orca Computer Use (cua-driver)` (accessibility tree, real clicks/typing, screenshots/recording) + `PyWinAuto` for repeatable regressions.
@@ -40,6 +42,7 @@ Every non-trivial change follows **Builder -> Real-Device QA -> Local Heterogene
   4. Expected vs actual behavior
 
 ### Stage 3: Local Reviewer AI (Static Scan + Heterogeneous Model Review)
+
 - Ensure all changes are committed (or pass `--uncommitted` during iteration), then run:
   ```powershell
   node docs/agents-md-refs/custom/scripts/local-review.mjs --base custom/main
@@ -51,6 +54,7 @@ Every non-trivial change follows **Builder -> Real-Device QA -> Local Heterogene
 - **Severity Gate**: Classify findings into `P0` (blocker: bug, crash, security, data loss, unnecessary upstream intrusion), `P1` (should fix), `P2` (nice to have). **PR creation requires `P0 = 0` and all actionable `P1` issues resolved.**
 
 ### Stage 4: Pull Request + CodeRabbit Second Review + Protected Merge
+
 - Push the feature branch to `origin` and open a PR targeting `custom/main`:
   ```powershell
   git push -u origin HEAD
@@ -58,6 +62,16 @@ Every non-trivial change follows **Builder -> Real-Device QA -> Local Heterogene
   ```
 - Wait for `.github/workflows/custom-pr-gate.yml` (Fork Scope Audit + custom checks) and **CodeRabbit** secondary review.
 - If CI or CodeRabbit raises valid issues, fix them on the same branch and push; the human owner performs the final **Squash & Merge** on GitHub.
+
+### Bot Group Handoff Convention (`/pr-evidence/<branch-slug>/`)
+
+- When running the pipeline via an Orca Bot Group (`Dev-Bot`, `QA-Bot`, `Reviewer-Bot`), store handoff packets and real-device evidence under `pr-evidence/<branch-slug>/` (gitignored):
+  - `DEV_HANDOFF.md` (`Dev-Bot` -> `QA-Bot`)
+  - `QA_REPORT.md` + `evidence/` (`QA-Bot` -> `Reviewer-Bot` or bounce to `Dev-Bot`)
+  - `REVIEW_REPORT.md` (`Reviewer-Bot` -> PR or bounce to `Dev-Bot`)
+- Bot `SOUL.md` templates and handoff schemas live in `docs/agents-md-refs/custom/bots/`.
+- Only plain-text mentions outside quotes and code trigger group handoffs. Dev increments `Round` once per bounce. At `Round >= 3`, escalate to the owner without mentioning another bot.
+- QA and Reviewer must verify that the handoff and QA report describe the same branch, full commit SHA and round. A stale PASS requires fresh QA before review or publication.
 
 ## 4. Upstream Sync Workflow (PR-Only & Ancestry-Preserving)
 
